@@ -1,102 +1,229 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
 import jwt from 'jsonwebtoken';
-import mongoose from 'mongoose';
+
 import connectDB from '@/app/lib/dbConnect';
 import Article from '@/models/Article';
-import Comment from '@/models/Comment';
-import { articleExtras } from '@/app/lib/articleInput';
+import User from '@/models/User';
+import Academy from '@/models/Academy';
+import { detectAiContent } from '@/app/lib/aiDetector';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-type Ctx = { params: Promise<{ slug: string }> };
+/* ============================================================
+   GET — Public listing (only published)
+   ============================================================ */
 
-const fail = (error: string, status: number) =>
-  NextResponse.json({ success: false, error }, { status });
-
-async function getUserId() {
+export async function GET(req: NextRequest) {
   try {
-    const token = (await cookies()).get('token')?.value || '';
-    const user = jwt.verify(token, process.env.JWT_SECRET!) as { userId?: string };
-    return user.userId ? String(user.userId) : null;
-  } catch {
-    return null;
-  }
-}
+    await connectDB();
 
-async function find(ctx: Ctx) {
-  let { slug } = await ctx.params;
-  try { slug = decodeURIComponent(slug); } catch {}
-  await connectDB();
-  return (
-    (await Article.findOne({ slug })) ||
-    (mongoose.Types.ObjectId.isValid(slug) ? await Article.findById(slug) : null)
-  );
-}
+    const { searchParams } = req.nextUrl;
+    const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10));
+    const limit = Math.min(50, parseInt(searchParams.get('limit') || '12', 10));
+    const category = searchParams.get('category');
+    const language = searchParams.get('language');
+    const q = (searchParams.get('q') || '').trim();
 
-/* published سب کے لیے، باقی صرف مالک کے لیے (edit صفحہ اسی پر چلتا ہے) */
-export async function GET(_req: NextRequest, ctx: Ctx) {
-  try {
-    const article = await find(ctx);
-    const userId = await getUserId();
-    if (!article || (article.status !== 'published' && String(article.authorId) !== userId)) {
-      return fail('Article not found', 404);
+    const query: Record<string, unknown> = { status: 'published' };
+    if (category && category !== 'all') query.category = category;
+    if (language && language !== 'all') query.language = language;
+    if (q) {
+      query.$or = [
+        { title: { $regex: q, $options: 'i' } },
+        { excerpt: { $regex: q, $options: 'i' } },
+      ];
     }
-    return NextResponse.json({ success: true, data: article.toObject() });
-  } catch (error) {
-    console.error('GET article error:', error);
-    return fail('Internal server error', 500);
+
+    const [articles, total] = await Promise.all([
+      Article.find(query)
+        .sort({ publishedAt: -1, createdAt: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .select('-content') // listing میں پورا content نہیں بھیجیں
+        .lean(),
+      Article.countDocuments(query),
+    ]);
+
+    return NextResponse.json({
+      success: true,
+      data: articles,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+      },
+    });
+  } catch (error: any) {
+    console.error('GET /api/articles error:', error);
+    return NextResponse.json(
+      { success: false, error: error.message },
+      { status: 500 }
+    );
   }
 }
 
-export async function PUT(req: NextRequest, ctx: Ctx) {
-  try {
-    const userId = await getUserId();
-    if (!userId) return fail('Unauthorized', 401);
-    const article = await find(ctx);
-    if (!article) return fail('Article not found', 404);
-    if (String(article.authorId) !== userId) return fail('Forbidden', 403);
+/* ============================================================
+   POST — Create article (owner only)
+   ============================================================ */
 
+export async function POST(req: NextRequest) {
+  try {
+    /* ---------- Auth ---------- */
+    const cookieStore = await cookies();
+    const token = cookieStore.get('token')?.value;
+
+    if (!token) {
+      return NextResponse.json(
+        { success: false, error: 'Login required' },
+        { status: 401 }
+      );
+    }
+
+    let userId = '';
+    let userRole = '';
+    let userName = '';
+
+    try {
+      const secret = process.env.JWT_SECRET;
+      if (!secret) throw new Error('JWT_SECRET missing');
+      const decoded = jwt.verify(token, secret) as {
+        userId?: string;
+        role?: string;
+        name?: string;
+      };
+      userId = String(decoded.userId || '');
+      userRole = String(decoded.role || '');
+      userName = String(decoded.name || '');
+    } catch {
+      return NextResponse.json(
+        { success: false, error: 'Invalid session' },
+        { status: 401 }
+      );
+    }
+
+    /* ✅ صرف owner / admin */
+    if (userRole !== 'owner' && userRole !== 'admin') {
+      return NextResponse.json(
+        { success: false, error: 'Only academy owners can publish articles' },
+        { status: 403 }
+      );
+    }
+
+    /* ---------- Body ---------- */
     const body = await req.json();
+
     const title = String(body.title || '').trim();
     const content = String(body.content || '').trim();
-    if (title.length < 5) return fail('Title must be at least 5 characters', 400);
-    if (content.length < 300) return fail('Content must be at least 300 characters', 400);
+    const language = ['en', 'ur', 'ar'].includes(body.language)
+      ? body.language
+      : 'en';
+    const category = String(body.category || 'General').trim();
+    const thumbnail = String(body.thumbnail || '').trim();
+    const tags = Array.isArray(body.tags) ? body.tags.filter(Boolean) : [];
 
-    article.set({
+    if (!title || title.length < 5) {
+      return NextResponse.json(
+        { success: false, error: 'Title must be at least 5 characters' },
+        { status: 400 }
+      );
+    }
+
+    if (!content || content.length < 300) {
+      return NextResponse.json(
+        { success: false, error: 'Content must be at least 300 characters' },
+        { status: 400 }
+      );
+    }
+
+    /* ---------- AI Detection ---------- */
+    const ai = detectAiContent(content, language);
+
+    if (ai.status === 'rejected') {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'Article rejected: AI-generated content detected',
+          aiScore: ai.score,
+          aiReasons: ai.reasons,
+        },
+        { status: 422 }
+      );
+    }
+
+    /* ---------- Owner info + academy ---------- */
+    await connectDB();
+
+    const user = await User.findById(userId).select('name avatar').lean();
+    if (!user) {
+      return NextResponse.json(
+        { success: false, error: 'User not found' },
+        { status: 404 }
+      );
+    }
+
+    const academy = await Academy.findOne({ ownerId: userId })
+      .select('_id')
+      .lean();
+
+    /* ---------- Status ---------- */
+    let status: 'pending' | 'published' | 'rejected' = 'pending';
+
+    // ✅ Clean pass — auto publish
+    if (ai.status === 'passed') {
+      status = 'published';
+    }
+    // ⚠️ Warning — manual review
+    else if (ai.status === 'warning') {
+      status = 'pending';
+    }
+
+    /* ---------- Create ---------- */
+    const article = await Article.create({
       title,
       content,
-      language: body.language || 'en',
-      category: body.category || 'General',
-      tags: Array.isArray(body.tags) ? body.tags : [],
-      ...articleExtras(body),
+      language,
+      category,
+      thumbnail,
+      tags,
+
+      author: user.name || userName || 'Anonymous',
+      authorId: user._id,
+      authorName: user.name || userName || 'Anonymous',
+      authorAvatar: user.avatar || '',
+      academyId: academy?._id || null,
+
+      aiScore: ai.score,
+      aiStatus: ai.status,
+      aiReasons: ai.reasons,
+
+      status,
     });
-    if (article.status === 'published' || article.status === 'rejected') {
-      article.status = 'pending';
-    }
-    await article.save();
 
-    return NextResponse.json({ success: true, data: article });
-  } catch (error) {
-    console.error('PUT article error:', error);
-    return fail('Internal server error', 500);
-  }
-}
-
-export async function DELETE(_req: NextRequest, ctx: Ctx) {
-  try {
-    const userId = await getUserId();
-    if (!userId) return fail('Unauthorized', 401);
-    const article = await find(ctx);
-    if (!article) return fail('Article not found', 404);
-    if (String(article.authorId) !== userId) return fail('Forbidden', 403);
-
-    await Article.deleteOne({ _id: article._id });
-    await Comment.deleteMany({ articleId: article._id });
-    return NextResponse.json({ success: true, message: 'Article deleted successfully' });
-  } catch (error) {
-    console.error('DELETE article error:', error);
-    return fail('Internal server error', 500);
+    return NextResponse.json(
+      {
+        success: true,
+        message:
+          status === 'published'
+            ? 'Article published successfully!'
+            : 'Article submitted for review',
+        data: {
+          id: article._id,
+          slug: article.slug,
+          status: article.status,
+          aiScore: ai.score,
+          aiStatus: ai.status,
+        },
+      },
+      { status: 201 }
+    );
+  } catch (error: any) {
+    console.error('POST /api/articles error:', error);
+    return NextResponse.json(
+      { success: false, error: error.message || 'Server error' },
+      { status: 500 }
+    );
   }
 }
