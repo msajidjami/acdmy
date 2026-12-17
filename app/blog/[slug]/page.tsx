@@ -142,8 +142,13 @@ export default async function ArticlePage({ params }: Props) {
               </div>
             </header>
 
-            <div dir={dir}
-              className={`prose prose-slate max-w-none p-5 sm:prose-lg sm:p-10 prose-headings:text-emerald-900 prose-a:text-emerald-700 prose-th:bg-emerald-50 prose-th:p-3 prose-td:p-3 prose-img:rounded-xl ${fontClass}`}>
+            <div
+              dir={dir}
+              className={`prose prose-slate max-w-none p-5 sm:prose-lg sm:p-10 prose-headings:text-emerald-900 prose-a:text-emerald-700 prose-th:bg-emerald-50 prose-th:p-3 prose-td:p-3 prose-img:rounded-xl
+                [&_.mermaid]:my-6 [&_.mermaid]:flex [&_.mermaid]:justify-center [&_.mermaid]:overflow-x-auto
+                [&_.mermaid]:rounded-2xl [&_.mermaid]:border [&_.mermaid]:border-emerald-100 [&_.mermaid]:bg-slate-50/60 [&_.mermaid]:p-4
+                [&_.mermaid_svg]:max-w-full [&_.mermaid_svg]:h-auto [&_.mermaid_svg]:[direction:ltr] ${fontClass}`}
+            >
               <ArticleContent content={a.content} />
             </div>
 

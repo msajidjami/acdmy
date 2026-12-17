@@ -63,7 +63,7 @@ export default function ViewTracker({ slug, category, language }: Props) {
   const trackedSlug = useRef<string | null>(null);
 
   useEffect(() => {
-    if (trackedSlug.current === slug) return;
+    if (!slug || trackedSlug.current === slug) return;
     trackedSlug.current = slug;
 
     updateInterest(slug, category, language);
