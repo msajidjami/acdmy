@@ -3,107 +3,44 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'react-hot-toast';
-import { CheckCircle2, XCircle, Loader2 } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 
-type Props = {
-  slug: string;
-  status: string;
-};
-
-export default function ApproveButton({ slug, status }: Props) {
+export default function ApproveButton({ slug, status }: { slug: string; status: string }) {
   const router = useRouter();
-  const [loading, setLoading] = useState<'approve' | 'reject' | null>(null);
+  const [loading, setLoading] = useState(false);
+  if (status !== 'pending') return null;
 
-  const handleAction = async (action: 'approve' | 'reject') => {
+  const act = async (action: 'approve' | 'reject') => {
+    let reason = '';
     if (action === 'reject') {
-      const reason = window.prompt('Rejection reason (optional):') || '';
-      if (reason === null) return; // cancel
+      const answer = window.prompt('Rejection reason (optional):');
+      if (answer === null) return;
+      reason = answer;
     }
-
-    setLoading(action);
-
+    setLoading(true);
     try {
       const res = await fetch(`/api/articles/${slug}/approve`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({
-          action,
-          reason:
-            action === 'reject'
-              ? window.prompt('Rejection reason (optional):') || ''
-              : '',
-        }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        credentials: 'include', body: JSON.stringify({ action, reason }),
       });
-
       const data = await res.json();
-
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Action failed');
-      }
-
-      toast.success(
-        action === 'approve'
-          ? 'Article approved & published!'
-          : 'Article rejected'
-      );
-
+      if (!res.ok || !data.success) throw new Error(data.error || 'Action failed');
+      toast.success(action === 'approve' ? 'Article published' : 'Article rejected');
       router.refresh();
     } catch (err: any) {
       toast.error(err?.message || 'Failed');
     } finally {
-      setLoading(null);
+      setLoading(false);
     }
   };
 
-  // اگر article published یا rejected ہے تو buttons نہ دکھائیں
-  if (status === 'published') {
-    return (
-      <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 text-xs font-bold">
-        <CheckCircle2 className="h-3.5 w-3.5" />
-        Live
-      </span>
-    );
-  }
-
-  if (status === 'rejected') {
-    return (
-      <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-50 text-rose-700 text-xs font-bold">
-        <XCircle className="h-3.5 w-3.5" />
-        Rejected
-      </span>
-    );
-  }
-
   return (
     <div className="flex items-center gap-2">
-      <button
-        type="button"
-        onClick={() => handleAction('approve')}
-        disabled={loading !== null}
-        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition disabled:opacity-60"
-      >
-        {loading === 'approve' ? (
-          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-        ) : (
-          <CheckCircle2 className="h-3.5 w-3.5" />
-        )}
-        Approve
-      </button>
-
-      <button
-        type="button"
-        onClick={() => handleAction('reject')}
-        disabled={loading !== null}
-        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-rose-200 hover:bg-rose-50 text-rose-600 text-xs font-bold transition disabled:opacity-60"
-      >
-        {loading === 'reject' ? (
-          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-        ) : (
-          <XCircle className="h-3.5 w-3.5" />
-        )}
-        Reject
-      </button>
+      {loading && <Loader2 className="h-4 w-4 animate-spin" />}
+      <button type="button" disabled={loading} onClick={() => act('approve')}
+        className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold disabled:opacity-60">Approve</button>
+      <button type="button" disabled={loading} onClick={() => act('reject')}
+        className="px-3 py-1.5 rounded-lg border border-rose-200 text-rose-600 text-xs font-bold disabled:opacity-60">Reject</button>
     </div>
   );
 }

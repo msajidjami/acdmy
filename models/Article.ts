@@ -10,36 +10,34 @@ export interface IArticle {
   language: 'en' | 'ur' | 'ar';
   category: string;
   author: string;
-viewers: number;
-  /* ✅ Author info */
   authorId: Types.ObjectId;
   authorName: string;
   authorAvatar: string;
   academyId?: Types.ObjectId | null;
-
-  /* ✅ AI detection */
+  academyName: string;
+  academyUrl: string;
   aiScore: number;
   aiStatus: 'passed' | 'warning' | 'rejected';
   aiReasons: string[];
-
-  /* ✅ Moderation */
   status: ArticleStatus;
   rejectionReason: string;
-
   thumbnail: string;
   views: number;
   uniqueViews: number;
+  viewerIds: string[];
+  likesCount: number;
+  likedBy: string[];
   tags: string[];
   links: string[];
-  seo?: {
-    metaTitle?: string;
-    metaDescription?: string;
-    canonicalUrl?: string;
-  };
+  seo?: { metaTitle?: string; metaDescription?: string; canonicalUrl?: string };
   publishedAt?: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
+
+const text = { type: String, default: '', trim: true };
+const counter = { type: Number, default: 0 };
+const privateList = { type: [String], default: [], select: false };
 
 const ArticleSchema = new Schema<IArticle>(
   {
@@ -47,104 +45,58 @@ const ArticleSchema = new Schema<IArticle>(
     slug: { type: String, unique: true, sparse: true, lowercase: true },
     excerpt: { type: String, default: '' },
     content: { type: String, required: true },
-    language: {
-      type: String,
-      enum: ['en', 'ur', 'ar'],
-      default: 'en',
-    },
-    viewers: { type: Number, default: 0 },
+    language: { type: String, enum: ['en', 'ur', 'ar'], default: 'en' },
     category: { type: String, required: true, trim: true, default: 'General' },
     author: { type: String, required: true, trim: true, default: 'Anonymous' },
-
-    /* ✅ Author info */
-    authorId: {
-      type: Schema.Types.ObjectId,
-      ref: 'User',
-      required: true,
-      index: true,
-    },
-    authorName: { type: String, default: '', trim: true },
-    authorAvatar: { type: String, default: '' },
-    academyId: {
-      type: Schema.Types.ObjectId,
-      ref: 'Academy',
-      default: null,
-      index: true,
-    },
-
-    /* ✅ AI detection */
+    authorId: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+    authorName: text,
+    authorAvatar: text,
+    academyId: { type: Schema.Types.ObjectId, ref: 'Academy', default: null, index: true },
+    academyName: text,
+    academyUrl: text,
     aiScore: { type: Number, default: 0, min: 0, max: 100 },
-    aiStatus: {
-      type: String,
-      enum: ['passed', 'warning', 'rejected'],
-      default: 'passed',
-      index: true,
-    },
+    aiStatus: { type: String, enum: ['passed', 'warning', 'rejected'], default: 'passed', index: true },
     aiReasons: { type: [String], default: [] },
-
-    /* ✅ Moderation */
-    status: {
-      type: String,
-      enum: ['draft', 'pending', 'published', 'rejected'],
-      default: 'pending',
-      index: true,
-    },
-
-    rejectionReason: { type: String, default: '' },
-
-    thumbnail: { type: String, default: '' },
-    views: { type: Number, default: 0 },
-    uniqueViews: { type: Number, default: 0 },
+    status: { type: String, enum: ['draft', 'pending', 'published', 'rejected'], default: 'pending', index: true },
+    rejectionReason: text,
+    thumbnail: text,
+    views: counter,
+    uniqueViews: counter,
+    viewerIds: privateList,
+    likesCount: counter,
+    likedBy: privateList,
     tags: { type: [String], default: [] },
     links: { type: [String], default: [] },
-    seo: {
-      metaTitle: { type: String, trim: true, default: '' },
-      metaDescription: { type: String, trim: true, default: '' },
-      canonicalUrl: { type: String, trim: true, default: '' },
-    },
+    seo: { metaTitle: text, metaDescription: text, canonicalUrl: text },
     publishedAt: { type: Date, default: null },
   },
-  {
-    timestamps: true,
-    autoIndex: false,
-  }
+  { timestamps: true, autoIndex: false }
 );
-
-/* ============================================================
-   INDEXES — کوئی text index نہیں (ur/ar support نہیں کرتے)
-   ============================================================ */
 
 ArticleSchema.index({ status: 1, publishedAt: -1 });
 ArticleSchema.index({ authorId: 1, createdAt: -1 });
 ArticleSchema.index({ category: 1, status: 1 });
 ArticleSchema.index({ language: 1, status: 1 });
 
-/* ============================================================
-   HOOKS
-   ============================================================ */
-
 ArticleSchema.pre('save', function (this: HydratedDocument<IArticle>) {
-  if ((this.isModified('title') || !this.slug) && this.title) {
+  // slug صرف ایک بار بنتا ہے تاکہ پرانے لنک نہ ٹوٹیں
+  if (!this.slug && this.title) {
     const base = this.title
       .trim()
-      .replace(/[^\p{L}\p{N}\s-]/gu, '')
+      .replace(/[^\p{L}\p{M}\p{N}\s-]/gu, '')
       .replace(/\s+/g, '-')
       .toLowerCase()
       .slice(0, 80);
-
-    const suffix = this._id
-      ? String(this._id).slice(-6)
-      : Date.now().toString(36);
-
-    this.slug = `${base || 'article'}-${suffix}`;
+    this.slug = `${base || 'article'}-${String(this._id).slice(-6)}`;
   }
 
   if (!this.excerpt && this.content) {
-    const text = this.content
-      .replace(/<[^>]*>/g, ' ')
+    const plain = this.content
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/<[^>]*>|[#*_>|`]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
-    this.excerpt = text.slice(0, 200) + (text.length > 200 ? '…' : '');
+    this.excerpt = plain.slice(0, 200) + (plain.length > 200 ? '…' : '');
   }
 
   if (this.status === 'published' && !this.publishedAt) {
@@ -152,83 +104,24 @@ ArticleSchema.pre('save', function (this: HydratedDocument<IArticle>) {
   }
 });
 
-const Article =
-  models.Article || mongoose.model<IArticle>('Article', ArticleSchema);
+const Article = models.Article || mongoose.model<IArticle>('Article', ArticleSchema);
 
-/* ============================================================
-   ✅ AUTO CLEANUP — پرانا text index ہٹائیں
-   یہ صرف ایک بار چلتا ہے، پھر دوبارہ نہیں
-   ============================================================ */
-
-declare global {
-  // eslint-disable-next-line no-var
-  var __articleIndexCleanupDone: boolean | undefined;
-}
-
+/* پرانا text index ہٹائیں (ur/ar کو سپورٹ نہیں کرتا) */
 async function cleanupArticleIndexes() {
-  // صرف ایک بار چلائیں
-  if (global.__articleIndexCleanupDone) return;
-  global.__articleIndexCleanupDone = true;
-
   try {
-    // Connection کا انتظار کریں
-    if (mongoose.connection.readyState !== 1) {
-      // اگر ready نہیں، تو تھوڑی دیر بعد دوبارہ کوشش کریں
-      setTimeout(() => {
-        global.__articleIndexCleanupDone = false; // reset
-        cleanupArticleIndexes();
-      }, 2000);
-      return;
-    }
-
-    const db = mongoose.connection.db;
-    if (!db) return;
-
-    const collection = db.collection('articles');
-    const indexes = await collection.indexes();
-
-    const dropped: string[] = [];
-
-    for (const idx of indexes) {
-      const name = idx.name || '';
-
-      // _id index کو نہ چھیڑیں
-      if (name === '_id_') continue;
-
-      // text index کی شناخت کریں
-      const hasTextKey = Object.values(idx.key || {}).some(
-        (v) => v === 'text'
-      );
-
-      if (hasTextKey || name.includes('_text')) {
-        try {
-          await collection.dropIndex(name);
-          dropped.push(name);
-          console.log(`✅ Dropped old text index: ${name}`);
-        } catch (err) {
-          console.warn(`⚠️ Could not drop index ${name}:`, err);
-        }
+    const collection = mongoose.connection.db?.collection('articles');
+    if (!collection) return;
+    for (const idx of await collection.indexes()) {
+      if (idx.name && Object.values(idx.key).includes('text')) {
+        await collection.dropIndex(idx.name);
       }
     }
-
-    if (dropped.length > 0) {
-      console.log(
-        `🎉 Cleaned up ${dropped.length} old text index(es) on articles collection`
-      );
-    }
   } catch (error) {
-    // خاموشی سے ناکام — کوئی crash نہیں
-    console.warn('⚠️ Index cleanup skipped:', (error as Error)?.message);
+    console.warn('Index cleanup skipped:', (error as Error).message);
   }
 }
 
-/* ✅ Connection ready ہونے پر cleanup چلائیں */
-if (mongoose.connection.readyState === 1) {
-  // Already connected
-  cleanupArticleIndexes();
-} else {
-  // Connection کا انتظار
-  mongoose.connection.once('connected', cleanupArticleIndexes);
-}
+if (mongoose.connection.readyState === 1) cleanupArticleIndexes();
+else mongoose.connection.once('connected', cleanupArticleIndexes);
 
 export default Article;

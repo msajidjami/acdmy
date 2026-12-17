@@ -41,3 +41,19 @@ body {
 .english-font {
   font-family: 'Poppins', sans-serif;
 }
+@font-face {
+  font-family: 'Jameel Noori Nastaleeq';
+  src: local('Jameel Noori Nastaleeq'),
+       url('/fonts/JameelNooriNastaleeq.ttf') format('truetype');
+  font-display: swap;
+}
+
+.font-urdu,
+.font-urdu * {
+  font-family: 'Jameel Noori Nastaleeq', 'Noto Nastaliq Urdu', serif !important;
+}
+
+.prose.font-urdu p,
+.prose.font-urdu li {
+  line-height: 2.4;
+}

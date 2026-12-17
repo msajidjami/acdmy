@@ -1,125 +1,60 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { cookies } from 'next/headers';
+import crypto from 'crypto';
 import connectDB from '@/app/lib/dbConnect';
 import Article from '@/models/Article';
-import mongoose from 'mongoose';
 
-let ArticleViewModel: any = null;
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
 
-async function getArticleViewModel() {
-  if (!ArticleViewModel) {
-    const schema = new mongoose.Schema({
-      articleId: { type: mongoose.Schema.Types.ObjectId, ref: 'Article', required: true },
-      userId: { type: String, required: true },
-      viewedAt: { type: Date, default: Date.now },
-    });
-    // Ensure index for fast lookup
-    schema.index({ articleId: 1, userId: 1 }, { unique: true });
-    ArticleViewModel = mongoose.models.ArticleView || mongoose.model('ArticleView', schema);
-  }
-  return ArticleViewModel;
-}
+const MAX_VIEWERS = 5000;
 
-export async function POST(req: NextRequest) {
+export async function POST(req: NextRequest, { params }: { params: Promise<{ slug: string }> }) {
   try {
-    const body = await req.json();
-    const { articleId, userId } = body;
-
-    if (!articleId || !userId) {
-      return NextResponse.json(
-        { error: 'Article ID and User ID are required' },
-        { status: 400 }
-      );
-    }
-
+    let { slug } = await params;
+    try { slug = decodeURIComponent(slug); } catch {}
     await connectDB();
 
-    if (!mongoose.Types.ObjectId.isValid(articleId)) {
-      return NextResponse.json(
-        { error: 'Invalid article ID' },
-        { status: 400 }
-      );
-    }
-
-    const ArticleView = await getArticleViewModel();
-
-    // 🔍 Check if view record exists
-    const existingView = await ArticleView.findOne({
-      articleId: new mongoose.Types.ObjectId(articleId),
-      userId: userId,
-    });
-
-    // 📊 Get current article to check uniqueViews
-    const article = await Article.findById(articleId).lean();
+    const article: any = await Article.findOne({ slug, status: 'published' }).select('_id').lean();
     if (!article) {
-      return NextResponse.json(
-        { error: 'Article not found' },
-        { status: 404 }
-      );
+      return NextResponse.json({ success: false, error: 'Article not found' }, { status: 404 });
     }
 
-    // If view exists and uniqueViews is already > 0, just return
-    if (existingView && article.uniqueViews > 0) {
-      return NextResponse.json({
-        success: true,
-        message: 'Already viewed',
-        incremented: false,
-        uniqueViews: article.uniqueViews,
-      });
-    }
+    const saved = (await cookies()).get('visitorId')?.value;
+    const visitorId = saved || crypto.randomUUID();
+    const ip = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown';
+    const fingerprint = crypto
+      .createHash('sha256')
+      .update(`${ip}|${req.headers.get('user-agent') || ''}`)
+      .digest('hex')
+      .slice(0, 32);
 
-    // ⚠️ If view exists but uniqueViews is 0 (fix inconsistent state)
-    // OR if view doesn't exist (normal case)
-    if (existingView && article.uniqueViews === 0) {
-      // This case shouldn't happen, but we'll fix it by incrementing
-      console.warn(`⚠️ Inconsistent state: view exists but uniqueViews=0 for article ${articleId}`);
-    }
-
-    // Use findOneAndUpdate to atomically create view record (if not exists)
-    // and increment uniqueViews in one go.
-    // We'll first create the view record, then increment.
-    // But to be safe, we'll do it in a transaction or sequential.
-    // Simpler: create view record (if not exists) and then increment.
-    // But we already checked above, so we know it doesn't exist.
-    // Let's create it and increment.
-
-    // Use a single operation: findOneAndUpdate with upsert for view record,
-    // but that won't update the article. So we do it separately.
-
-    // Actually we already checked existence, so we can safely create.
-    if (!existingView) {
-      await ArticleView.create({
-        articleId: new mongoose.Types.ObjectId(articleId),
-        userId: userId,
-      });
-    }
-
-    // Now increment uniqueViews (even if view existed but count was 0)
-    const updatedArticle = await Article.findByIdAndUpdate(
-      articleId,
-      { $inc: { uniqueViews: 1 } },
-      { new: true, lean: true }
+    // نیا دیکھنے والا ہو تو دونوں گنتیاں بڑھیں
+    const first = await Article.updateOne(
+      { _id: article._id, viewerIds: { $nin: [visitorId, fingerprint] } },
+      {
+        $inc: { views: 1, uniqueViews: 1 },
+        $push: { viewerIds: { $each: [visitorId, fingerprint], $slice: -MAX_VIEWERS } },
+      },
+      { timestamps: false }
     );
-
-    if (!updatedArticle) {
-      return NextResponse.json(
-        { error: 'Article not found after update' },
-        { status: 404 }
-      );
+    if (!first.modifiedCount) {
+      await Article.updateOne({ _id: article._id }, { $inc: { views: 1 } }, { timestamps: false });
     }
 
-    console.log(`✅ Article ${articleId} uniqueViews incremented to ${updatedArticle.uniqueViews}`);
-
-    return NextResponse.json({
-      success: true,
-      message: existingView ? 'View count corrected' : 'Unique view recorded',
-      incremented: true,
-      uniqueViews: updatedArticle.uniqueViews,
-    });
+    const res = NextResponse.json({ success: true, isNew: first.modifiedCount > 0 });
+    if (!saved) {
+      res.cookies.set('visitorId', visitorId, {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === 'production',
+        sameSite: 'lax',
+        path: '/',
+        maxAge: 60 * 60 * 24 * 365,
+      });
+    }
+    return res;
   } catch (error) {
-    console.error('❌ Error in view API:', error);
-    return NextResponse.json(
-      { error: 'Internal server error' },
-      { status: 500 }
-    );
+    console.error('POST view error:', error);
+    return NextResponse.json({ success: false, error: 'Server error' }, { status: 500 });
   }
 }

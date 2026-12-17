@@ -14,61 +14,74 @@ type Props = {
   language: string;
 };
 
-/* ✅ Urdu/Arabic slug کے لیے safe encode */
+/* ✅ Urdu/Arabic slug کے لیے safe encode (double-encode سے بچاؤ) */
 function safeEncode(s: string): string {
   try {
-    // پہلے decode کریں تاکہ double-encode نہ ہو
-    const decoded = decodeURIComponent(s);
-    return encodeURIComponent(decoded);
+    return encodeURIComponent(decodeURIComponent(s));
   } catch {
     return encodeURIComponent(s);
   }
 }
 
+/* ✅ کچھ browsers میں storage بند ہوتی ہے، اس لیے try/catch */
+function wasViewed(key: string): boolean {
+  try {
+    return sessionStorage.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function markViewed(key: string) {
+  try {
+    sessionStorage.setItem(key, '1');
+  } catch {
+    // storage بند ہو تو نظر انداز کریں
+  }
+}
+
+/* ✅ قاری کی دلچسپی کا profile (cookie) */
+function updateInterest(slug: string, category: string, language: string) {
+  try {
+    const cookieValue = document.cookie
+      .split('; ')
+      .find((row) => row.startsWith(`${PROFILE_COOKIE}=`))
+      ?.slice(PROFILE_COOKIE.length + 1);
+
+    const profile = parseProfile(cookieValue);
+    const updated = updateProfile(profile, { category, language, slug });
+    const maxAge = 60 * 60 * 24 * 180;
+
+    document.cookie = `${PROFILE_COOKIE}=${serializeProfile(updated)}; path=/; max-age=${maxAge}; SameSite=Lax`;
+  } catch {
+    // profile خراب ہو تو صفحہ نہ رکے
+  }
+}
+
 export default function ViewTracker({ slug, category, language }: Props) {
-  const tracked = useRef(false);
+  // آخری track ہونے والا slug، تاکہ ایک مضمون دو بار نہ گنا جائے
+  const trackedSlug = useRef<string | null>(null);
 
   useEffect(() => {
-    if (tracked.current) return;
-    tracked.current = true;
+    if (trackedSlug.current === slug) return;
+    trackedSlug.current = slug;
+
+    updateInterest(slug, category, language);
 
     const sessionKey = `viewed_${slug}`;
-    const alreadyInSession =
-      typeof window !== 'undefined' && sessionStorage.getItem(sessionKey);
+    if (wasViewed(sessionKey)) return;
 
-    /* ---------- 1. Unique view track (API) ---------- */
-    if (!alreadyInSession) {
-      const encodedSlug = safeEncode(slug);
-      fetch(`/api/articles/${encodedSlug}/view`, {
-        method: 'POST',
-        credentials: 'include',
-        cache: 'no-store',
+    fetch(`/api/articles/${safeEncode(slug)}/view`, {
+      method: 'POST',
+      credentials: 'include',
+      cache: 'no-store',
+      keepalive: true,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.success) markViewed(sessionKey);
       })
-        .then((res) => res.json())
-        .then((data) => {
-          if (data.success && typeof window !== 'undefined') {
-            sessionStorage.setItem(sessionKey, '1');
-          }
-        })
-        .catch(() => {});
-    }
-
-    /* ---------- 2. Update user interest profile (cookie) ---------- */
-    try {
-      const cookieValue = document.cookie
-        .split('; ')
-        .find((row) => row.startsWith(`${PROFILE_COOKIE}=`))
-        ?.split('=')[1];
-
-      const profile = parseProfile(cookieValue);
-      const updated = updateProfile(profile, { category, language, slug });
-      const serialized = serializeProfile(updated);
-
-      const maxAge = 60 * 60 * 24 * 180;
-      document.cookie = `${PROFILE_COOKIE}=${serialized}; path=/; max-age=${maxAge}; SameSite=Lax`;
-    } catch {
-      // silent
-    }
+      .catch(() => {});
   }, [slug, category, language]);
 
   return null;
